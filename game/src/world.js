@@ -8,17 +8,46 @@ export const WORLD_H = 1300;
 
 export const RIVER_WIDTH = 90;
 
+// The bridge deck sits this far above the bridge sprite's feet: that is
+// the walkway level, where the player actually crosses.
+export const DECK_DY = 68;
+
 // The river winds down the west of the island, from the north shore to the
-// south shore. Its centre drifts in a slow sine so it reads as a natural
-// watercourse, not a straight canal.
+// south shore. Two sines with different periods make the meander irregular
+// (wide sweeping bends with smaller wiggles inside them), and the centreline
+// is clamped so the water always stays inside the island.
 export function riverCenterX(cx, rx, cy, y) {
-  return cx - rx + 180 + 46 * Math.sin((y - cy) * 0.0045 + 1.2);
+  const t = y - cy;
+  const raw = 225 + 58 * Math.sin(t * 0.0016 + 1.2) + 24 * Math.sin(t * 0.0041 + 0.4);
+  return cx - rx + Math.min(Math.max(raw, 175), 320);
+}
+
+// Width of the water at a given y: broad slow pools alternate with
+// narrower, faster stretches, so no two parts of the river look alike.
+export function riverWidthAt(y) {
+  return 92 + 26 * Math.sin(y * 0.013 + 1.7) + 14 * Math.sin(y * 0.031 + 0.5);
 }
 
 // True when (x, y) lies in the river or on its banks: nothing is planted
 // there, so the river always runs clear from shore to shore.
 export function inRiverBand(cx, rx, cy, x, y) {
-  return Math.abs(x - riverCenterX(cx, rx, cy, y)) < RIVER_WIDTH / 2 + 30;
+  return Math.abs(x - riverCenterX(cx, rx, cy, y)) < riverWidthAt(y) / 2 + 30;
+}
+
+// True when (x, y) is in the water itself (not just on its banks).
+export function inRiverWater(cx, rx, cy, x, y) {
+  return Math.abs(x - riverCenterX(cx, rx, cy, y)) < riverWidthAt(y) / 2 + 4;
+}
+
+// True when (x, y) is on the bridge deck: the only way across the water.
+export function onBridge(bridge, x, y) {
+  return Math.abs(x - bridge.x) < 95 && Math.abs(y - bridge.deckY) < 16;
+}
+
+// True when (x, y) is in the water and NOT on the bridge: the water blocks
+// the player here.
+export function riverBlocks(world, x, y) {
+  return inRiverWater(world.cx, world.rx, world.cy, x, y) && !onBridge(world.bridge, x, y);
 }
 
 export function buildWorld(seed) {
@@ -58,8 +87,9 @@ export function buildWorld(seed) {
     let tries = 0;
     while (placed < count && tries < count * 40) {
       tries++;
-      const x = rngRange(rng, 90, WORLD_W - 90);
-      const y = rngRange(rng, 90, WORLD_H - 90);
+      // Most nodes land near a grove centre, so the wood grows in
+      // clusters with open clearings between them.
+      const [x, y] = grovePoint();
       if (!onLand(x, y, 70)) continue;
       if (dist(x, y, cx, cy) < 120) continue;
       if (inRiver(x, y)) continue;
@@ -102,9 +132,29 @@ export function buildWorld(seed) {
     }
   }
 
-  scatter(26, 70, (x, y) => trees.push({ kind: 'tree', x, y, hp: 3, size: rngRange(rng, 0.85, 1.25), sway: rngRange(rng, 0, 6.28), variant: rngInt(rng, 0, 2) }));
-  scatter(14, 80, (x, y) => rocks.push({ kind: 'rock', x, y, hp: 3, size: rngRange(rng, 0.8, 1.3), shade: rngInt(rng, 0, 2) }));
-  scatter(12, 90, (x, y) => bushes.push({ kind: 'bush', x, y, hp: 2, berries: rngInt(rng, 2, 4), size: rngRange(rng, 0.9, 1.2) }));
+  // Groves: most trees, rocks and bushes grow in loose clusters with open
+  // clearings between them, the way a real wood reads — not a uniform grid.
+  const groves = [];
+  for (let i = 0; i < 5; i++) {
+    let gx = cx, gy = cy, tries = 0;
+    do {
+      gx = rngRange(rng, 220, WORLD_W - 220);
+      gy = rngRange(rng, 220, WORLD_H - 220);
+      tries++;
+    } while (tries < 20 && (!onLand(gx, gy, 120) || dist(gx, gy, cx, cy) < 180 || inRiver(gx, gy)));
+    groves.push({ x: gx, y: gy });
+  }
+  function grovePoint() {
+    if (rngRange(rng, 0, 1) < 0.62) {
+      const gv = groves[rngInt(rng, 0, groves.length - 1)];
+      return [gv.x + rngRange(rng, -170, 170), gv.y + rngRange(rng, -140, 140)];
+    }
+    return [rngRange(rng, 90, WORLD_W - 90), rngRange(rng, 90, WORLD_H - 90)];
+  }
+
+  scatter(26, 70, (x, y) => trees.push({ kind: 'tree', x, y, hp: 3, size: rngRange(rng, 0.8, 1.35), sway: rngRange(rng, 0, 6.28), variant: rngInt(rng, 0, 2) }));
+  scatter(14, 80, (x, y) => rocks.push({ kind: 'rock', x, y, hp: 3, size: rngRange(rng, 0.75, 1.4), shade: rngInt(rng, 0, 2) }));
+  scatter(12, 90, (x, y) => bushes.push({ kind: 'bush', x, y, hp: 2, berries: rngInt(rng, 2, 4), size: rngRange(rng, 0.85, 1.3) }));
 
   // Iron veins: grey boulders shot through with rust-orange ore, clustered
   // on the rocky north-west ridge of the island.
@@ -125,12 +175,12 @@ export function buildWorld(seed) {
   for (let i = 0; i < 40; i++) {
     const x = rngRange(rng, 80, WORLD_W - 80);
     const y = rngRange(rng, 80, WORLD_H - 80);
-    if (onLand(x, y, 40)) flowers.push({ x, y, color: rngInt(rng, 0, 3), phase: rngRange(rng, 0, 6.28) });
+    if (onLand(x, y, 40) && !inRiver(x, y)) flowers.push({ x, y, color: rngInt(rng, 0, 3), phase: rngRange(rng, 0, 6.28) });
   }
   for (let i = 0; i < 160; i++) {
     const x = rngRange(rng, 60, WORLD_W - 60);
     const y = rngRange(rng, 60, WORLD_H - 60);
-    if (onLand(x, y, 30)) tufts.push({ x, y, lean: rngRange(rng, -0.4, 0.4) });
+    if (onLand(x, y, 30) && !inRiver(x, y)) tufts.push({ x, y, lean: rngRange(rng, -0.4, 0.4) });
   }
   for (let i = 0; i < 10; i++) {
     const a = rngRange(rng, 0, 6.283);
@@ -141,7 +191,7 @@ export function buildWorld(seed) {
   for (let i = 0; i < 14; i++) {
     const x = rngRange(rng, 80, WORLD_W - 80);
     const y = rngRange(rng, 80, WORLD_H - 80);
-    if (onLand(x, y, 40)) mushrooms.push({ x, y, size: rngRange(rng, 0.7, 1.2), tint: rngInt(rng, 0, 1) });
+    if (onLand(x, y, 40) && !inRiver(x, y)) mushrooms.push({ x, y, size: rngRange(rng, 0.7, 1.2), tint: rngInt(rng, 0, 1) });
   }
   for (let i = 0; i < 8; i++) {
     const a = rngRange(rng, 0, 6.283);
@@ -160,17 +210,28 @@ export function buildWorld(seed) {
   // the camp in view and clear of the night moon's corner.
   const bridgeX = riverCenterX(cx, rx, cy, cy + 140);
   const bridgeY = cy + 140;
+  // The bridge deck sits DECK_DY above the sprite's feet: that is the
+  // walkway level, where the player actually crosses.
+  const deckY = bridgeY - DECK_DY;
   const windmill = { x: cx + 140, y: cy - 60 };
+  // The dirt track never crosses the water: it stops at the river's banks
+  // and resumes on the other side, so the bridge deck is the only crossing.
+  const bankE = bridgeX + riverWidthAt(bridgeY) / 2 + 24;
+  const bankW = bridgeX - riverWidthAt(bridgeY) / 2 - 24;
   const paths = [
-    // Camp → bridge → west beach: the path crosses the river on the bridge.
-    [[cx - 20, cy + 80], [650, 760], [420, 790], [bridgeX, bridgeY], [200, 800], [130, 790]],
-    // Camp → garden, south-east.
-    [[cx + 40, cy + 140], [cx + 220, cy + 260], [cx + 420, cy + 320], [cx + 560, cy + 420]],
-    // Camp → north-west ridge, where the iron is.
-    [[cx - 80, cy - 30], [cx - 260, cy - 120], [cx - 420, cy - 220], [cx - 560, cy - 300]],
+    // Camp → east bank: the track ends at the bridge's east end.
+    [[cx - 20, cy + 80], [cx - 170, cy + 105], [bankE + 130, deckY + 8], [bankE, deckY]],
+    // West bank → west beach: the track resumes at the bridge's west end.
+    [[bankW, deckY], [bankW - 90, deckY + 6], [200, 800], [130, 790]],
+    // Camp → garden, south-east, winding through the meadow.
+    [[cx + 40, cy + 140], [cx + 180, cy + 205], [cx + 290, cy + 295], [cx + 420, cy + 320], [cx + 560, cy + 420]],
+    // Camp → north-west ridge, where the iron is, winding between groves.
+    // It stays east of the river: the west bank is reached only via the
+    // bridge, so no track ever cuts the water.
+    [[cx - 80, cy - 30], [cx - 210, cy - 85], [cx - 330, cy - 170], [cx - 400, cy - 260], [cx - 420, cy - 330]],
   ];
 
-  return { cx, cy, rx, ry, trees, rocks, bushes, flowers, tufts, shells, clouds, veins, flints, ancients, mushrooms, starfish, rng, paths, river: { width: RIVER_WIDTH }, bridge: { x: bridgeX, y: bridgeY }, windmill };
+  return { cx, cy, rx, ry, trees, rocks, bushes, flowers, tufts, shells, clouds, veins, flints, ancients, mushrooms, starfish, rng, paths, river: { width: RIVER_WIDTH }, bridge: { x: bridgeX, y: bridgeY, deckY }, windmill };
 }
 
 export function islandFactor(world, x, y) {

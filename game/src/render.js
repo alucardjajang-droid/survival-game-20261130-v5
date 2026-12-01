@@ -8,7 +8,7 @@
 // and game-over screens stay parchment-and-wood, drawn by this code.
 
 import { clamp, dist } from './rng.js';
-import { WORLD_W, WORLD_H, islandFactor, riverCenterX, RIVER_WIDTH } from './world.js';
+import { WORLD_W, WORLD_H, islandFactor, riverCenterX, riverWidthAt } from './world.js';
 import { DAY_LEN, NIGHT_LEN, AXE_TIERS, SHELTER_TIERS, PLOT_GROW_TIME } from './game.js';
 import { torchLit } from './entities.js';
 import { loadSprites, drawSprite, waterPattern } from './sprites.js';
@@ -117,12 +117,6 @@ export class Renderer {
     ctx.drawImage(b, 0, bandY);
   }
 
-  softShadow(ctx, x, y, rx, ry) {
-    ctx.fillStyle = 'rgba(20,30,15,0.28)';
-    ctx.beginPath();
-    ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
 
   drawGround(ctx, g) {
     const w = g.world;
@@ -143,22 +137,92 @@ export class Renderer {
       ctx.arc(px, py, 18 + i * 3, Math.PI * 1.1, Math.PI * 1.9);
       ctx.stroke();
     }
-    // Warm sand rim, then deep moss-green grass with darker patches.
+    // The shoreline is organic, not a perfect ellipse: the sand rim and
+    // the grass edge both wobble with low-frequency sines (different
+    // phases, so the beach is wide in places and narrow in others).
+    const rimPts = [];
+    const grassPts = [];
+    for (let i = 0; i < 72; i++) {
+      const a = (i / 72) * Math.PI * 2;
+      const wobS = 1 + 0.012 * Math.sin(a * 3 + 1.7) + 0.007 * Math.sin(a * 7 + 0.4);
+      const wobG = 1 + 0.012 * Math.sin(a * 3 + 4.1) + 0.007 * Math.sin(a * 7 + 2.9);
+      rimPts.push([w.cx + Math.cos(a) * (w.rx + 26) * wobS, w.cy + Math.sin(a) * (w.ry + 22) * wobS]);
+      grassPts.push([w.cx + Math.cos(a) * w.rx * wobG, w.cy + Math.sin(a) * w.ry * wobG]);
+    }
+    const tracePoly = (pts) => {
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (const [x, y] of pts) ctx.lineTo(x, y);
+      ctx.closePath();
+    };
+    // Warm sand rim, then deep moss-green grass.
     ctx.fillStyle = '#e6cf9c';
-    ctx.beginPath();
-    ctx.ellipse(w.cx, w.cy, w.rx + 26, w.ry + 22, 0, 0, Math.PI * 2);
+    tracePoly(rimPts);
     ctx.fill();
     ctx.fillStyle = '#6fa055';
-    ctx.beginPath();
-    ctx.ellipse(w.cx, w.cy, w.rx, w.ry, 0, 0, Math.PI * 2);
+    tracePoly(grassPts);
     ctx.fill();
-    ctx.fillStyle = '#5d8f43';
-    for (let i = 0; i < 26; i++) {
-      const a = (i / 26) * Math.PI * 2;
-      const x = w.cx + Math.cos(a) * w.rx * 0.86;
-      const y = w.cy + Math.sin(a) * w.ry * 0.86;
+    // Organic grass: overlapping patches of lighter and darker green,
+    // scattered by a fixed hash so the terrain is the same every run.
+    // Two concentric ellipses per patch soften the edge.
+    const grassTones = ['#5d8f43', '#7ab35c', '#4e7d38', '#86bd63'];
+    for (let gx = 60; gx < WORLD_W - 60; gx += 110) {
+      for (let gy = 60; gy < WORLD_H - 60; gy += 96) {
+        const h = hash2(gx, gy);
+        if (h < 0.45) continue;
+        if (!this.onGrass(w, gx, gy)) continue;
+        const tone = grassTones[Math.floor(hash2(gy, gx) * 4) % 4];
+        const px = gx + (h - 0.5) * 40;
+        const py = gy + (hash2(gx + 7, gy) - 0.5) * 30;
+        const prx = 45 + h * 55;
+        const pry = 28 + hash2(gx, gy + 3) * 35;
+        const rot = hash2(gx + 11, gy) * Math.PI;
+        ctx.fillStyle = tone;
+        ctx.globalAlpha = 0.22;
+        ctx.beginPath();
+        ctx.ellipse(px, py, prx + 18, pry + 12, rot, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.42;
+        ctx.beginPath();
+        ctx.ellipse(px, py, prx, pry, rot, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.globalAlpha = 1;
+    // Worn earth around the camp clearing: the ground is trodden bare
+    // where the survivor lives and works.
+    for (const [dx, dy, drx, dry] of [[w.cx, w.cy + 40, 95, 55], [w.cx + 65, w.cy + 95, 60, 40], [w.cx - 75, w.cy + 25, 55, 35], [w.cx + 30, w.cy - 45, 45, 30]]) {
+      ctx.fillStyle = 'rgba(160,120,70,0.30)';
       ctx.beginPath();
-      ctx.ellipse(x, y, 90, 60, a, 0, Math.PI * 2);
+      ctx.ellipse(dx, dy, drx, dry, 0.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Moss flanks the bases of trees, rocks and bushes — green ground
+    // texture that roots the sprites in the terrain, not a shadow: it is
+    // offset to the sides of each base, never a dark ellipse underneath.
+    ctx.fillStyle = 'rgba(90,138,63,0.38)';
+    for (const t of [...w.trees, ...w.ancients]) {
+      ctx.beginPath();
+      ctx.ellipse(t.x - 20 * t.size, t.y + 4, 14 * t.size, 6 * t.size, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(t.x + 22 * t.size, t.y + 6, 12 * t.size, 5 * t.size, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (const r of w.rocks) {
+      ctx.beginPath();
+      ctx.ellipse(r.x - 16 * r.size, r.y + 4, 11 * r.size, 5 * r.size, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(r.x + 17 * r.size, r.y + 5, 9 * r.size, 4 * r.size, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (const b of w.bushes) {
+      ctx.beginPath();
+      ctx.ellipse(b.x - 15 * b.size, b.y + 4, 10 * b.size, 4 * b.size, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(b.x + 16 * b.size, b.y + 5, 9 * b.size, 4 * b.size, 0, 0, Math.PI * 2);
       ctx.fill();
     }
     // Deterministic ground speckle: darker and lighter blades and pebbles.
@@ -173,40 +237,85 @@ export class Renderer {
         ctx.fill();
       }
     }
-    // The river: sandy banks first, then the water itself, clipped to the
-    // island so it runs into the sea at both ends.
+    // The river: a natural watercourse, not a canal. Its centreline
+    // meanders with two sines and its width varies along the flow, so
+    // every stretch looks different. Filled polygons (not strokes) give
+    // soft, uneven banks, and the river runs into the sea through the
+    // beach at both ends.
     ctx.save();
-    ctx.beginPath();
-    ctx.ellipse(w.cx, w.cy, w.rx + 26, w.ry + 22, 0, 0, Math.PI * 2);
+    tracePoly(rimPts);
     ctx.clip();
-    const riverPts = [];
-    for (let y = w.cy - w.ry - 40; y <= w.cy + w.ry + 40; y += 20) {
-      riverPts.push([riverCenterX(w.cx, w.rx, w.cy, y), y]);
+    const rLeft = [];
+    const rRight = [];
+    for (let y = w.cy - w.ry - 40; y <= w.cy + w.ry + 40; y += 16) {
+      const c = riverCenterX(w.cx, w.rx, w.cy, y);
+      const hw = riverWidthAt(y) / 2;
+      rLeft.push([c - hw, y]);
+      rRight.push([c + hw, y]);
     }
-    const riverPath = () => {
+    const traceLine = (pts) => {
       ctx.beginPath();
-      ctx.moveTo(riverPts[0][0], riverPts[0][1]);
-      for (const [x, y] of riverPts) ctx.lineTo(x, y);
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (const [x, y] of pts) ctx.lineTo(x, y);
     };
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
-    ctx.strokeStyle = '#d9c48f';
-    ctx.lineWidth = RIVER_WIDTH + 18;
-    riverPath();
-    ctx.stroke();
+    // Soft sand fringe: a wider, translucent sand polygon under the banks,
+    // so the grass fades into sand instead of meeting it in a hard line.
+    ctx.fillStyle = 'rgba(217,196,143,0.45)';
+    ctx.beginPath();
+    ctx.moveTo(rLeft[0][0] - 26, rLeft[0][1]);
+    for (const [x, y] of rLeft) ctx.lineTo(x - 26, y);
+    for (let i = rRight.length - 1; i >= 0; i--) ctx.lineTo(rRight[i][0] + 26, rRight[i][1]);
+    ctx.closePath();
+    ctx.fill();
+    // Sandy banks: a firm strip of sand along each side of the water.
+    ctx.fillStyle = '#d9c48f';
+    ctx.beginPath();
+    ctx.moveTo(rLeft[0][0] - 13, rLeft[0][1]);
+    for (const [x, y] of rLeft) ctx.lineTo(x - 13, y);
+    for (let i = rRight.length - 1; i >= 0; i--) ctx.lineTo(rRight[i][0] + 13, rRight[i][1]);
+    ctx.closePath();
+    ctx.fill();
+    // Water: the tile pattern clipped to the water polygon.
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(rLeft[0][0], rLeft[0][1]);
+    for (const [x, y] of rLeft) ctx.lineTo(x, y);
+    for (let i = rRight.length - 1; i >= 0; i--) ctx.lineTo(rRight[i][0], rRight[i][1]);
+    ctx.closePath();
+    ctx.clip();
     const water = waterPattern(ctx);
-    ctx.strokeStyle = water || '#3f8fb5';
-    ctx.lineWidth = RIVER_WIDTH;
-    riverPath();
-    ctx.stroke();
-    // Sunlit ripples down the middle of the river.
-    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+    ctx.fillStyle = water || '#3f8fb5';
+    ctx.fillRect(w.cx - w.rx - 60, w.cy - w.ry - 60, w.rx * 2 + 120, w.ry * 2 + 120);
+    ctx.restore();
+    // Deeper channel down the middle: darker, bluer water where it runs deep.
+    ctx.fillStyle = 'rgba(24,84,128,0.42)';
+    ctx.beginPath();
+    ctx.moveTo(rLeft[0][0] + (rRight[0][0] - rLeft[0][0]) * 0.22, rLeft[0][1]);
+    for (let i = 0; i < rLeft.length; i++) {
+      ctx.lineTo(rLeft[i][0] + (rRight[i][0] - rLeft[i][0]) * 0.22, rLeft[i][1]);
+    }
+    for (let i = rRight.length - 1; i >= 0; i--) {
+      ctx.lineTo(rLeft[i][0] + (rRight[i][0] - rLeft[i][0]) * 0.78, rRight[i][1]);
+    }
+    ctx.closePath();
+    ctx.fill();
+    // Pale waterline where the water meets the sand, both banks.
+    ctx.strokeStyle = 'rgba(255,255,255,0.32)';
     ctx.lineWidth = 2;
-    for (let i = 0; i < 8; i++) {
-      const y = w.cy - w.ry + 120 + i * 130;
-      const x = riverCenterX(w.cx, w.rx, w.cy, y);
+    traceLine(rLeft);
+    ctx.stroke();
+    traceLine(rRight);
+    ctx.stroke();
+    // Current lines and foam flecks drifting down the river.
+    ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 9; i++) {
+      const y = w.cy - w.ry + 100 + i * 130;
+      const x = riverCenterX(w.cx, w.rx, w.cy, y) + (i % 2 === 0 ? -14 : 16);
       ctx.beginPath();
-      ctx.arc(x, y, 12 + (i % 3) * 4, Math.PI * 1.15, Math.PI * 1.85);
+      ctx.arc(x, y, 10 + (i % 3) * 4, Math.PI * 1.15, Math.PI * 1.85);
       ctx.stroke();
     }
     ctx.restore();
@@ -255,7 +364,6 @@ export class Renderer {
       ctx.stroke();
     }
     for (const m of w.mushrooms) {
-      this.softShadow(ctx, m.x, m.y + 2, 7 * m.size, 3 * m.size);
       ctx.fillStyle = '#fff8e1';
       ctx.fillRect(m.x - 1.5, m.y - 6 * m.size, 3, 7 * m.size);
       ctx.fillStyle = m.tint === 0 ? '#e53935' : '#fb8c00';
@@ -344,7 +452,6 @@ export class Renderer {
     for (const t of w.trees) {
       items.push({ y: t.y, draw: () => {
         const sway = Math.sin(g.time * 0.8 + t.sway) * 2;
-        this.softShadow(ctx, t.x, t.y + 2, 24 * t.size, 7 * t.size);
         const name = t.variant === 1 ? 'oak-2' : 'oak-1';
         if (!drawSprite(ctx, name, t.x, t.y, { h: 150 * t.size, sway, flip: t.variant === 2 })) {
           this.fallbackBlob(ctx, t.x, t.y, 48 * t.size, 60 * t.size, '#2e7d32');
@@ -354,7 +461,6 @@ export class Renderer {
     }
     for (const r of w.rocks) {
       items.push({ y: r.y, draw: () => {
-        this.softShadow(ctx, r.x, r.y + 2, 26 * r.size, 8 * r.size);
         const name = r.shade === 2 ? 'rock-2' : 'rock-1';
         if (!drawSprite(ctx, name, r.x, r.y, { h: 60 * r.size, flip: r.shade === 1 })) {
           this.fallbackBlob(ctx, r.x, r.y, 52 * r.size, 38 * r.size, '#8d99a5');
@@ -364,7 +470,6 @@ export class Renderer {
     }
     for (const b of w.bushes) {
       items.push({ y: b.y, draw: () => {
-        this.softShadow(ctx, b.x, b.y + 2, 24 * b.size, 7 * b.size);
         if (!drawSprite(ctx, 'berry-bush', b.x, b.y, { h: 64 * b.size })) {
           this.fallbackBlob(ctx, b.x, b.y, 48 * b.size, 28 * b.size, '#2f7d32');
         }
@@ -373,7 +478,6 @@ export class Renderer {
     // Iron veins: rust-veined boulders on the north-west ridge.
     for (const v of w.veins) {
       items.push({ y: v.y, draw: () => {
-        this.softShadow(ctx, v.x, v.y + 2, 26 * v.size, 8 * v.size);
         if (!drawSprite(ctx, 'iron-boulder', v.x, v.y, { h: 64 * v.size })) {
           this.fallbackBlob(ctx, v.x, v.y, 52 * v.size, 40 * v.size, '#7e8a94');
         }
@@ -387,7 +491,6 @@ export class Renderer {
     // Flint nodules: pale shards half-buried in the sand.
     for (const f of w.flints) {
       items.push({ y: f.y, draw: () => {
-        this.softShadow(ctx, f.x, f.y + 2, 16 * f.size, 5 * f.size);
         if (!drawSprite(ctx, 'flint-shard', f.x, f.y, { h: 40 * f.size })) {
           this.fallbackBlob(ctx, f.x, f.y, 32 * f.size, 20 * f.size, '#eceff1');
         }
@@ -402,7 +505,6 @@ export class Renderer {
     for (const a of w.ancients) {
       items.push({ y: a.y, draw: () => {
         const sway = Math.sin(g.time * 0.6 + a.sway) * 2;
-        this.softShadow(ctx, a.x, a.y + 2, 32 * a.size, 9 * a.size);
         if (!drawSprite(ctx, 'hardwood-gold', a.x, a.y, { h: 170 * a.size, sway })) {
           this.fallbackBlob(ctx, a.x, a.y, 60 * a.size, 80 * a.size, '#ffb300');
         }
@@ -431,15 +533,16 @@ export class Renderer {
     items.push({ y: p.y, draw: () => this.drawPlayerAt(ctx, g) });
     // The windmill on its rise, and the footbridge over the river.
     items.push({ y: w.windmill.y, draw: () => {
-      this.softShadow(ctx, w.windmill.x, w.windmill.y + 2, 60, 12);
       if (!drawSprite(ctx, 'windmill', w.windmill.x, w.windmill.y, { h: 220 })) {
         this.fallbackBlob(ctx, w.windmill.x, w.windmill.y, 80, 110, '#8d6e63');
       }
     } });
-    items.push({ y: w.bridge.y, draw: () => {
+    // The bridge sorts at its deck level, so the player crossing on the
+    // deck is drawn on top of it.
+    items.push({ y: w.bridge.deckY - 2, draw: () => {
       if (!drawSprite(ctx, 'bridge', w.bridge.x, w.bridge.y, { w: 200 })) {
         ctx.fillStyle = '#8d6e63';
-        ctx.fillRect(w.bridge.x - 100, w.bridge.y - 12, 200, 24);
+        ctx.fillRect(w.bridge.x - 100, w.bridge.deckY - 12, 200, 24);
       }
     } });
     items.sort((a, b) => a.y - b.y);
@@ -458,7 +561,6 @@ export class Renderer {
     // A fenced garden bed, like the reference's tidy plots, with the crop
     // growing on it. Labels sit clear of the sprite: ripe above the crop,
     // plant below the bed.
-    this.softShadow(ctx, pl.x, pl.y + 2, 38, 8);
     if (!drawSprite(ctx, 'plot-tilled', pl.x, pl.y, { h: 64 })) {
       this.fallbackBlob(ctx, pl.x, pl.y, 72, 30, '#5d4037');
     }
@@ -497,7 +599,6 @@ export class Renderer {
     }
     const name = s.tier === 1 ? 'shelter-lean-to' : s.tier === 2 ? 'shelter-cabin' : 'shelter-lodge';
     const h = s.tier === 1 ? 90 : s.tier === 2 ? 110 : 130;
-    this.softShadow(ctx, s.x, s.y + 2, h * 0.32, 8);
     if (!drawSprite(ctx, name, s.x, s.y, { h })) {
       this.fallbackBlob(ctx, s.x, s.y, h * 0.8, h * 0.7, '#8d6e63');
     }
@@ -508,7 +609,6 @@ export class Renderer {
   }
 
   drawFire(ctx, g, f) {
-    this.softShadow(ctx, f.x, f.y + 2, 24, 7);
     const h = 70 * (1 + Math.sin(f.flick) * 0.03);
     if (!drawSprite(ctx, 'campfire', f.x, f.y, { h })) {
       this.fallbackBlob(ctx, f.x, f.y, 30, 30, '#ff9800');
@@ -520,7 +620,6 @@ export class Renderer {
     // health pips, so it reads as the second threat at a glance.
     const flash = b.flash > 0;
     const bob = Math.sin(b.phase) * 1.5;
-    this.softShadow(ctx, b.x, b.y + 2, 34, 9);
     if (!drawSprite(ctx, 'bear', b.x, b.y + bob, { h: 92, flip: b.vx < 0, filter: flash ? 'brightness(2.2)' : undefined })) {
       this.fallbackBlob(ctx, b.x, b.y + bob, 70, 44, '#6d4c41');
     }
@@ -537,7 +636,6 @@ export class Renderer {
   drawWolfAt(ctx, g, w) {
     const flash = w.flash > 0;
     const bob = Math.sin(w.phase) * 2;
-    this.softShadow(ctx, w.x, w.y + 2, 20, 6);
     if (!drawSprite(ctx, 'wolf', w.x, w.y + bob, { h: 56, flip: w.vx < 0, filter: flash ? 'brightness(2.2)' : undefined })) {
       this.fallbackBlob(ctx, w.x, w.y + bob, 44, 24, '#5d6d7e');
     }
@@ -558,7 +656,6 @@ export class Renderer {
       ctx.arc(p.x, p.y - 8 + bob, 12, 0, Math.PI * 2);
       ctx.fill();
     }
-    this.softShadow(ctx, p.x, p.y + 2, 16, 6);
     const hurt = p.hurtCd > 0 && Math.floor(g.time * 12) % 2 === 0;
     const rot = p.swing > 0 ? (p.face > 0 ? -0.3 : 0.3) * (p.swing / 0.28) : 0;
     if (!drawSprite(ctx, 'player', p.x, p.y + bob, { h: 64, rot, alpha: hurt ? 0.45 : undefined })) {

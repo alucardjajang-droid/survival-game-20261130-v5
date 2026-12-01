@@ -1,7 +1,7 @@
 // The living things of Ember Isle: the survivor and the night wolves.
 
 import { clamp, dist, angleTo } from './rng.js';
-import { WORLD_W, WORLD_H } from './world.js';
+import { WORLD_W, WORLD_H, riverBlocks } from './world.js';
 
 export function makePlayer(x, y) {
   return {
@@ -76,8 +76,15 @@ export function updatePlayer(p, input, dt, world) {
   p.vy = (my / len) * speed;
   p.moving = mx !== 0 || my !== 0;
   if (p.moving) {
-    p.x += p.vx * dt;
-    p.y += p.vy * dt;
+    // The river blocks the player everywhere except on the bridge deck.
+    // Axis-separated, so the player slides along the bank instead of
+    // sticking to it. Only ENTERING the water is blocked: a player who is
+    // already in the water (knocked in by a bite) can always walk out.
+    const inWater = riverBlocks(world, p.x, p.y);
+    const nx = p.x + p.vx * dt;
+    if (!inWater && riverBlocks(world, nx, p.y)) p.vx = 0; else p.x = nx;
+    const ny = p.y + p.vy * dt;
+    if (!inWater && riverBlocks(world, p.x, ny)) p.vy = 0; else p.y = ny;
     p.walkPhase += dt * 11;
     if (mx !== 0) p.face = mx > 0 ? 1 : -1;
   }
